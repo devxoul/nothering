@@ -4,6 +4,8 @@ import Foundation
 /// The current way to reach the phone, cached so each forwarded connection doesn't re-detect it
 /// (running `route` per connection is too slow when a browser opens hundreds at once).
 public final class PhoneRoute: @unchecked Sendable {
+  typealias HotspotProbe = (proxyAnswers: Bool, isIPhoneHotspot: Bool, gateway: String)
+
   public struct RefreshResult: Sendable {
     public let diagnosis: PhoneLinkDiagnosis.Result
     fileprivate let preferenceRevision: UInt64
@@ -17,18 +19,23 @@ public final class PhoneRoute: @unchecked Sendable {
   private var preferenceRevision: UInt64 = 0
   private var storedIsOnExpensiveWiFi = false
   private let probeUSB: @Sendable () -> (PhoneLinkDiagnosis.USBState, Int?)
-  private let probeHotspot: @Sendable (Bool) -> (PhoneLinkDiagnosis.HotspotState, String?)
+  private let probeHotspot: @Sendable () -> HotspotProbe?
+  private let connectUSB: @Sendable (Int, UInt16) throws -> Int32
 
   public convenience init() {
-    self.init(probeUSB: { Self.checkUSB() }, probeHotspot: { Self.checkHotspot(isOnExpensiveWiFi: $0) })
+    self.init(probeUSB: { Self.checkUSB() }, probeHotspot: { Self.checkHotspot() })
   }
 
   init(
     probeUSB: @escaping @Sendable () -> (PhoneLinkDiagnosis.USBState, Int?),
-    probeHotspot: @escaping @Sendable (Bool) -> (PhoneLinkDiagnosis.HotspotState, String?)
+    probeHotspot: @escaping @Sendable () -> HotspotProbe?,
+    connectUSB: @escaping @Sendable (Int, UInt16) throws -> Int32 = {
+      try USBMux.connect(deviceID: $0, port: $1)
+    }
   ) {
     self.probeUSB = probeUSB
     self.probeHotspot = probeHotspot
+    self.connectUSB = connectUSB
   }
 
   public var preference: PhoneLinkDiagnosis.Preference {
@@ -54,12 +61,19 @@ public final class PhoneRoute: @unchecked Sendable {
     let (preference, revision) = lock.withLock { (storedPreference, preferenceRevision) }
     let (usb, deviceID) = preference == .hotspot ? (.notFound, nil) : probeUSB()
     let shouldProbeHotspot = preference != .usb && !usb.answers
-    let (hotspot, gateway) = shouldProbeHotspot ? probeHotspot(isOnExpensiveWiFi) : (.notFound, nil)
-    let diagnosis = PhoneLinkDiagnosis.evaluate(preference: preference, usb: usb, hotspot: hotspot)
+    let hotspotProbe = shouldProbeHotspot ? probeHotspot() : nil
     return lock.withLock {
       guard revision == preferenceRevision else { return nil }
+      let hotspot = hotspotProbe.map {
+        PhoneLinkDiagnosis.hotspot(
+          proxyAnswers: $0.proxyAnswers,
+          isIPhoneHotspot: $0.isIPhoneHotspot,
+          isOnExpensiveWiFi: storedIsOnExpensiveWiFi
+        )
+      } ?? .notFound
+      let diagnosis = PhoneLinkDiagnosis.evaluate(preference: preference, usb: usb, hotspot: hotspot)
       usbDeviceID = diagnosis.link == .usb ? deviceID : nil
-      hotspotGateway = diagnosis.link == .hotspot ? gateway : nil
+      hotspotGateway = diagnosis.link == .hotspot ? hotspotProbe?.gateway : nil
       return RefreshResult(diagnosis: diagnosis, preferenceRevision: revision)
     }
   }
@@ -84,30 +98,23 @@ public final class PhoneRoute: @unchecked Sendable {
     }
   }
 
-  private static func checkHotspot(isOnExpensiveWiFi: Bool) -> (PhoneLinkDiagnosis.HotspotState, String?) {
-    do {
-      let gateway = try Hotspot.gatewayAddress()
-      var proxyAnswers = false
-      if let fd = try? TCP.connect(host: gateway, port: Self.phonePort, timeout: 1) {
-        close(fd)
-        proxyAnswers = true
-      }
-      let state = PhoneLinkDiagnosis.hotspot(
-        proxyAnswers: proxyAnswers,
-        isIPhoneHotspot: Hotspot.isIPhoneHotspot(),
-        isOnExpensiveWiFi: isOnExpensiveWiFi
-      )
-      return (state, gateway)
-    } catch {
-      return (.notFound, nil)
+  private static func checkHotspot() -> HotspotProbe? {
+    guard let gateway = try? Hotspot.gatewayAddress() else { return nil }
+    var proxyAnswers = false
+    if let fd = try? TCP.connect(host: gateway, port: Self.phonePort, timeout: 1) {
+      close(fd)
+      proxyAnswers = true
     }
+    return (proxyAnswers, Hotspot.isIPhoneHotspot(), gateway)
   }
 
   public func connect() throws -> Int32 {
     do {
       return try connectUsingCache()
     } catch {
-      refresh()
+      if refresh() == nil, case (nil, nil) = cachedRoute {
+        refresh()
+      }
       return try connectUsingCache()
     }
   }
@@ -119,7 +126,7 @@ public final class PhoneRoute: @unchecked Sendable {
   private func connectUsingCache() throws -> Int32 {
     let (deviceID, gateway) = cachedRoute
     if let deviceID {
-      return try USBMux.connect(deviceID: deviceID, port: Self.phonePort)
+      return try connectUSB(deviceID, Self.phonePort)
     }
     if let gateway {
       return try TCP.connect(host: gateway, port: Self.phonePort, timeout: 3)
