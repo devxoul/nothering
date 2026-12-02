@@ -72,6 +72,19 @@ public enum DNS {
     return nil
   }
 
+  /// Whether a query goes through the phone rather than to the server it was sent to. Tailnet names and
+  /// resolvers the Mac set up for itself stay put: one on this Mac (WARP's 127.0.2.2, NextDNS, dnsmasq)
+  /// or one it reaches through a VPN tunnel knows names public DNS would answer wrong.
+  public static func resolvesThroughPhone(
+    _ name: String, server: Data?, phoneReachable: Bool, routes: (Data) -> Bool = VPN.routesThroughTunnel
+  ) -> Bool {
+    guard phoneReachable, !isTailscaleName(name) else { return false }
+    guard let server else { return true }
+    // `IPv4Address.isLoopback` only matches 127.0.0.1, and local resolvers listen across 127.0.0.0/8.
+    let isLoopback = server.count == 4 ? server.first == 127 : server == Data([UInt8](repeating: 0, count: 15) + [1])
+    return !isLoopback && !routes(server)
+  }
+
   /// Names only Tailscale's MagicDNS can answer: tailnet domains and single-label short names.
   public static func isTailscaleName(_ name: String) -> Bool {
     !name.contains(".") || name == "ts.net" || name.hasSuffix(".ts.net") || name.hasSuffix(".beta.tailscale.net")
