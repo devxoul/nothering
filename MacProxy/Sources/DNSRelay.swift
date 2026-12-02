@@ -7,8 +7,9 @@ import PhoneLink
 
 /// Answers DNS queries captured by the DNS proxy. Public names are resolved over TCP through the
 /// phone (tethered DNS is what carriers block first), falling over between public resolvers because
-/// a network can block any one of them; tailnet names, queries to a resolver behind a VPN tunnel
-/// (Tailscale split DNS), and everything while the phone is unreachable, go to the query's original server as usual.
+/// a network can block any one of them; tailnet names, queries to a resolver on this Mac or behind a
+/// VPN tunnel (Cloudflare WARP, Tailscale split DNS), and everything while the phone is unreachable, go
+/// to the query's original server as usual.
 enum DNSRelay {
   private static let resolvers = ResolverFailover(["1.1.1.1", "8.8.8.8", "9.9.9.9"])
 
@@ -33,8 +34,9 @@ enum DNSRelay {
       }
       for (query, server) in datagrams {
         DispatchQueue.global().async {
-          let viaPhone = reachability.isReachable && !DNS.isTailscaleName(DNS.queryName(query) ?? "")
-            && !server.routesThroughTunnel
+          let viaPhone = DNS.resolvesThroughPhone(
+            DNS.queryName(query) ?? "", server: server.addressData, phoneReachable: reachability.isReachable
+          )
           guard let response = resolve(query, server: server, viaPhone: viaPhone, forwarderPort: forwarderPort, logger: logger)
           else { return }
           flow.writeDatagrams([(response, server)]) { _ in }
@@ -134,10 +136,10 @@ extension ResolvedNames {
 }
 
 extension Network.NWEndpoint {
-  /// Whether this is an address the Mac reaches through a VPN tunnel.
-  var routesThroughTunnel: Bool {
-    guard case let .hostPort(host, _) = self, let address = host.addressData else { return false }
-    return VPN.routesThroughTunnel(address)
+  /// The raw IPv4 or IPv6 address, or nil for a name.
+  var addressData: Data? {
+    guard case let .hostPort(host, _) = self else { return nil }
+    return host.addressData
   }
 }
 
