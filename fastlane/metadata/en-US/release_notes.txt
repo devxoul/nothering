@@ -1,1 +1,2 @@
-Nothering now uses less battery while the proxy runs in the background.
+Nothering is now available in Korean and Japanese.
+Bug fixes and improvements.
