@@ -6,7 +6,7 @@ import PhoneLink
 import ProxyCore
 
 /// Carries an app UDP flow over a framed-UDP session with the phone until the session ends or
-/// `close()` ends it. Datagrams to Tailscale-routed destinations go straight into the tunnel instead.
+/// `close()` ends it. Datagrams to VPN-routed destinations go straight into the tunnel instead.
 final class DatagramFlowRelay: SessionRelay {
   private let flow: NEAppProxyUDPFlow
   private let socket: RelaySocket
