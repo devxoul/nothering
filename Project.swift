@@ -29,7 +29,7 @@ let baseSettings: SettingsDictionary = [
 ]
 
 let version: [String: Plist.Value] = [
-  "CFBundleShortVersionString": "0.5.4",
+  "CFBundleShortVersionString": "0.5.5",
   "CFBundleVersion": .string(Environment.buildNumber.getString(default: "1")),
 ]
 
@@ -186,6 +186,7 @@ let project = Project(
         ],
       ]) { $1 }),
       sources: ["MacProxy/Sources/**"],
+      resources: .resources(["MacProxy/Resources/InfoPlist.xcstrings"]),
       entitlements: "MacProxy/Proxy.entitlements",
       scripts: [
         .post(

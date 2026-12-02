@@ -13,6 +13,10 @@ final class PhoneForwarder {
     case usb = "USB"
     case hotspot = "Hotspot"
     case none = "Not connected"
+
+    var title: String {
+      Bundle.main.localizedString(forKey: rawValue, value: rawValue, table: nil)
+    }
   }
 
   /// Which link to use; `auto` prefers USB and falls back to the hotspot.
@@ -20,6 +24,10 @@ final class PhoneForwarder {
     case auto = "Auto"
     case usb = "USB"
     case hotspot = "Hotspot"
+
+    var title: String {
+      Bundle.main.localizedString(forKey: rawValue, value: rawValue, table: nil)
+    }
   }
 
   private static let preferenceKey = "linkPreference"
@@ -71,7 +79,7 @@ final class PhoneForwarder {
       _ = try forwarder.start()
       self.forwarder = forwarder
     } catch {
-      self.error = "Forwarder: \(error.localizedDescription)"
+      self.error = String(localized: "Forwarder: \(error.localizedDescription)")
     }
     refreshLink()
     monitor = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
@@ -106,7 +114,7 @@ final class PhoneForwarder {
         let isReachable = link != .none
         self.link = link
         self.detected = result.diagnosis.detected.forwarderLink
-        self.hint = result.diagnosis.hint
+        self.hint = result.diagnosis.hint.map { Bundle.main.localizedString(forKey: $0, value: $0, table: nil) }
         self.trackPhoneProxy(previousLink: previousLink)
         if self.autoTurnOn, wasReachable != isReachable {
           self.onAutoTurnOn?(isReachable)

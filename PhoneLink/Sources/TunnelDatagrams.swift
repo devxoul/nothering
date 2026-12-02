@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-/// The part of one app UDP flow that goes straight to Tailscale-routed destinations instead of through
+/// The part of one app UDP flow that goes straight to VPN-routed destinations instead of through
 /// the phone. A UDP flow names a destination per datagram, so a flow that started at a public address
 /// can later reach one behind a subnet route or app connector.
 public final class TunnelDatagrams: @unchecked Sendable {
@@ -19,7 +19,7 @@ public final class TunnelDatagrams: @unchecked Sendable {
 
   /// `onReceive` gets each reply with the raw address and port it came from.
   public init(
-    routes: @escaping (Data) -> Bool = Tailscale.routesThroughTailscale,
+    routes: @escaping (Data) -> Bool = VPN.routesThroughTunnel,
     onReceive: @escaping (_ payload: Data, _ address: Data, _ port: UInt16) -> Void
   ) {
     self.routes = routes
@@ -27,7 +27,7 @@ public final class TunnelDatagrams: @unchecked Sendable {
   }
 
   /// Sends the datagram straight to its destination when the Mac routes that address through
-  /// Tailscale, and returns whether it took the datagram. A datagram that can't be sent is dropped,
+  /// a VPN tunnel, and returns whether it took the datagram. A datagram that can't be sent is dropped,
   /// like any lost UDP packet.
   public func sendIfRouted(_ payload: Data, to address: Data, port: UInt16) -> Bool {
     guard isRouted(address) else { return false }

@@ -59,6 +59,21 @@ private func query(_ name: String) -> Data {
     #expect(DNS.isTailscaleName(name) == isTailscale)
   }
 
+  @Test(arguments: [
+    (Data([127, 0, 2, 2]), false),
+    (Data([UInt8](repeating: 0, count: 15) + [1]), false),
+    (Data([162, 159, 36, 1]), false),
+    (Data([1, 1, 1, 1]), true),
+  ])
+  func resolvesThroughPhoneOnlyForPublicResolvers(server: Data, viaPhone: Bool) {
+    let tunneled = Data([162, 159, 36, 1])
+    #expect(DNS.resolvesThroughPhone("github.com", server: server, phoneReachable: true) { $0 == tunneled } == viaPhone)
+  }
+
+  @Test func resolvesDirectlyWhenThePhoneIsUnreachable() {
+    #expect(!DNS.resolvesThroughPhone("github.com", server: Data([1, 1, 1, 1]), phoneReachable: false) { _ in false })
+  }
+
   @Test func exchangesOverTCPFraming() throws {
     var fds: [Int32] = [0, 0]
     #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0)

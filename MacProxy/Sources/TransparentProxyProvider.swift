@@ -72,8 +72,8 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
     guard let flow = flow as? NEAppProxyTCPFlow else { return false }
     guard !Self.isNetworkExtension(source) || Tailscale.isTailscaleApp(source) else { return false }
     guard case let .hostPort(endpointHost, endpointPort) = flow.remoteFlowEndpoint else { return false }
-    // Subnet routes, app connectors and exit nodes only work through the tunnel.
-    if let address = endpointHost.addressData, Tailscale.staysOnTunnel(address, from: source) { return false }
+    // A VPN's routes (subnet routes, app connectors, WARP's per-device addresses) only work through its tunnel.
+    if let address = endpointHost.addressData, VPN.staysOnTunnel(address, from: source) { return false }
     // The phone resolves a name again, with public DNS that knows nothing of the Mac's own overrides
     // (/etc/hosts, per-domain resolvers). Send the name only when the phone's DNS gave the address
     // the app connected to; otherwise send that address.
@@ -96,10 +96,10 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
   }
 
   func handleNewUDPFlow(_ flow: NEAppProxyUDPFlow, initialRemoteFlowEndpoint remoteEndpoint: Network.NWEndpoint) -> Bool {
-    // QUIC to a Tailscale-routed address has to stay on the tunnel just like TCP. Later datagrams to
-    // other destinations are checked one by one in `DatagramFlowRelay`.
+    // QUIC to a VPN-routed address has to stay on the tunnel just like TCP. Later datagrams to other
+    // destinations are checked one by one in `DatagramFlowRelay`.
     if case let .hostPort(host, _) = remoteEndpoint, let address = host.addressData,
-       Tailscale.staysOnTunnel(address, from: flow.metaData.sourceAppSigningIdentifier) {
+       VPN.staysOnTunnel(address, from: flow.metaData.sourceAppSigningIdentifier) {
       return false
     }
     return handleNewFlow(flow)
