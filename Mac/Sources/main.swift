@@ -8,7 +8,7 @@ let usage = """
 
   Forwards 127.0.0.1:<port> to the Nothering proxy on the iPhone.
     --via           link to the iPhone (auto tries USB first, then hotspot)
-    --host          phone address for the hotspot link (default: the Mac's IPv6 default gateway)
+    --host          phone address for the hotspot link (default: the Mac's default gateway)
     --system-proxy  point macOS's SOCKS proxy at the forwarder while running
   If nothering is killed without cleanup, reset with:
     networksetup -setsocksfirewallproxystate <service> off   (for each service)
@@ -49,11 +49,8 @@ if via == "usb" || (via == "auto" && host == nil), let deviceID = try? USBMux.fi
   fail("no iPhone connected over USB")
 } else {
   via = "hotspot"
-  let phone: String
-  do {
-    phone = try host ?? Hotspot.gatewayAddress()
-  } catch {
-    fail(error.localizedDescription)
+  guard let phone = host ?? PhoneRoute.hotspotGateway() else {
+    fail("no hotspot gateway; is the Mac joined to the iPhone's hotspot?")
   }
   connectUpstream = { try TCP.connect(host: phone, port: remotePort) }
 }

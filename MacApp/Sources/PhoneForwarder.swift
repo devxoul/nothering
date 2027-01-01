@@ -55,7 +55,6 @@ final class PhoneForwarder {
       UserDefaults.standard.set(preference.rawValue, forKey: Self.preferenceKey)
       route.preference = preference.diagnosisPreference
       autoTurnOnDetector.modeChanged(now: ProcessInfo.processInfo.systemUptime)
-      cancelRecheck()
       refreshLink()
     }
   }
@@ -63,16 +62,14 @@ final class PhoneForwarder {
     didSet {
       UserDefaults.standard.set(autoTurnOn, forKey: Self.autoTurnOnKey)
       autoTurnOnDetector.setEnabled(autoTurnOn, now: ProcessInfo.processInfo.systemUptime)
-      if !autoTurnOn { cancelRecheck() }
     }
   }
-  /// Called with `true` when the iPhone's proxy becomes reachable and `false` when two checks in a row
-  /// find it gone, while `autoTurnOn` is set. Fires only on transitions, so a manual toggle sticks until
+  /// Called with `true` when the iPhone's proxy becomes reachable and `false` when it has been gone
+  /// for a minute, while `autoTurnOn` is set. Fires only on transitions, so a manual toggle sticks until
   /// the next one.
   @ObservationIgnored var onAutoTurnOn: ((Bool) -> Void)?
   private var forwarder: LocalForwarder?
   private var monitor: Timer?
-  private var recheckTimer: Timer?
   private var statsTimer: Timer?
   private let route = PhoneRoute()
   private let pathMonitor = NWPathMonitor()
@@ -92,8 +89,12 @@ final class PhoneForwarder {
       self.error = String(localized: "Forwarder: \(error.localizedDescription)")
     }
     refreshLink()
-    monitor = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
-      MainActor.assumeIsolated { self?.refreshLink() }
+    // The iPhone turns its proxy off after 15 seconds without a new connection, so leave room for missed probes.
+    monitor = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
+      MainActor.assumeIsolated {
+        self?.forwarder?.closeOrphanedRelays()
+        self?.refreshLink()
+      }
     }
     statsTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated {
@@ -105,7 +106,10 @@ final class PhoneForwarder {
       // macOS marks an iPhone's Personal Hotspot as expensive, which identifies it even on IPv6-only
       // hotspots that hand out no 172.20.10.x address.
       route.isOnExpensiveWiFi = path.isExpensive && path.usesInterfaceType(.wifi)
-      Task { @MainActor in self?.refreshLink() }
+      Task { @MainActor in
+        self?.forwarder?.closeOrphanedRelays()
+        self?.refreshLink()
+      }
     }
     pathMonitor.start(queue: .global())
   }
@@ -139,26 +143,8 @@ final class PhoneForwarder {
     switch action {
     case .turnOn: onAutoTurnOn?(true)
     case .turnOff: onAutoTurnOn?(false)
-    case .checkAgain: scheduleRecheck()
-    case nil: break
+    case .checkAgain, nil: break
     }
-  }
-
-  /// Checks a missing link again soon instead of at the next `monitor` tick.
-  private func scheduleRecheck() {
-    guard recheckTimer == nil else { return }
-    let delay = AutoTurnOnDetector.recheckDelay
-    recheckTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
-      MainActor.assumeIsolated {
-        self?.recheckTimer = nil
-        self?.refreshLink()
-      }
-    }
-  }
-
-  private func cancelRecheck() {
-    recheckTimer?.invalidate()
-    recheckTimer = nil
   }
 
   private func trackPhoneProxy(previousLink: Link) {

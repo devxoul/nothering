@@ -10,6 +10,7 @@ final class DNSProxyProvider: NEDNSProxyProvider {
   private let logger = Logger(subsystem: "app.nothering", category: "dns")
   private static let forwarderPort: UInt16 = 11080
   private let reachability = PhoneReachability(forwarderPort: forwarderPort)
+  private let https = DNSOverHTTPS(proxyPort: forwarderPort)
 
   override func startProxy(options: [String: Any]? = nil, completionHandler: @escaping (Error?) -> Void) {
     reachability.start()
@@ -24,7 +25,9 @@ final class DNSProxyProvider: NEDNSProxyProvider {
 
   override func handleNewFlow(_ flow: NEAppProxyFlow) -> Bool {
     if let flow = flow as? NEAppProxyUDPFlow {
-      DNSRelay.handle(flow, forwarderPort: Self.forwarderPort, reachability: reachability, logger: logger)
+      DNSRelay.handle(
+        flow, forwarderPort: Self.forwarderPort, https: https, reachability: reachability, logger: logger
+      )
       return true
     }
     return false

@@ -3,6 +3,7 @@ import Foundation
 import Network
 import PhoneLink
 import ProxyCore
+import Synchronization
 import Testing
 
 @Suite struct SOCKS5Tests {
@@ -53,7 +54,8 @@ import Testing
 
     let fd = try TCP.connect(host: "127.0.0.1", port: port)
     defer { close(fd) }
-    #expect(throws: LinkError.self) { try SOCKS5.connect(fd, host: "127.0.0.1", port: 1) }
+    let refused = #expect(throws: LinkError.self) { try SOCKS5.connect(fd, host: "127.0.0.1", port: 1) }
+    #expect(refused?.replyCode == 5)
   }
 }
 
@@ -65,6 +67,36 @@ import Testing
   close(fds[1])
   defer { close(fds[0]) }
   #expect(throws: LinkError.self) { try SOCKS5.greet(fds[0]) }
+}
+
+@Test func aSilentPeerDoesNotHoldUpTheNextHandshake() throws {
+  var silent: [Int32] = [0, 0], healthy: [Int32] = [0, 0]
+  #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &silent) == 0)
+  #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &healthy) == 0)
+  defer { (silent + healthy).forEach { close($0) } }
+  let (silentFD, healthyFD) = (silent[0], healthy[0])
+  #expect(Darwin.write(healthy[1], [0x05, 0x00] as [UInt8], 2) == 2)
+
+  let workers = BlockingWorkers(maximumThreads: 1, maximumWait: 60)
+  let errors = Mutex<[LinkError?]>([])
+  let finished = DispatchGroup()
+  for fd in [silentFD, healthyFD] {
+    finished.enter()
+    workers.run {
+      var failure: LinkError?
+      do { try SOCKS5.handshake(fd, timeout: 0.05) { try SOCKS5.greet($0) } } catch { failure = error as? LinkError }
+      errors.withLock { $0.append(failure) }
+      finished.leave()
+    }
+  }
+  #expect(finished.wait(timeout: .now() + 5) == .success)
+  #expect(errors.withLock { $0.map(\.?.kind) } == [.timedOut, nil])
+
+  // The relay that follows may be idle for as long as it likes.
+  var timeout = timeval()
+  var length = socklen_t(MemoryLayout<timeval>.size)
+  #expect(getsockopt(healthyFD, SOL_SOCKET, SO_RCVTIMEO, &timeout, &length) == 0)
+  #expect(timeout.tv_sec == 0 && timeout.tv_usec == 0)
 }
 
 @Test func tellsReceiveTimeoutFromPeerClose() throws {
@@ -81,7 +113,7 @@ import Testing
 
   close(fds[1])
   let closed = #expect(throws: LinkError.self) { try SOCKS5.greet(fds[0]) }
-  #expect(closed?.kind == .generic)
+  #expect(closed?.kind == .closed)
 }
 
 /// Echoes one datagram at a time on 127.0.0.1 from a background thread.

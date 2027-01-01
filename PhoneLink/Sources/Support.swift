@@ -4,6 +4,7 @@ import Foundation
 public struct LinkError: LocalizedError {
   public enum Kind {
     case generic
+    case closed
     case timedOut
     case noUSBDevice
     case usbmuxdUnavailable
@@ -11,10 +12,13 @@ public struct LinkError: LocalizedError {
 
   public let message: String
   public let kind: Kind
+  /// The failure code the phone's SOCKS5 proxy replied with, if it did.
+  public let replyCode: UInt8?
 
-  public init(_ message: String, kind: Kind = .generic) {
+  public init(_ message: String, kind: Kind = .generic, replyCode: UInt8? = nil) {
     self.message = message
     self.kind = kind
+    self.replyCode = replyCode
   }
 
   public var errorDescription: String? { message }
@@ -23,9 +27,15 @@ public struct LinkError: LocalizedError {
 extension LinkError {
   /// Why a blocking read returned `result` (zero or negative). Call right after the read, for `errno`.
   static func readFailed(from peer: String, result: Int) -> LinkError {
-    if result == 0 { return LinkError("\(peer) closed the connection") }
+    if result == 0 { return LinkError("\(peer) closed the connection", kind: .closed) }
     if errno == EAGAIN { return LinkError("\(peer) timed out", kind: .timedOut) }
-    return LinkError("\(peer) read: \(String(cString: strerror(errno)))")
+    return socketFailed("\(peer) read")
+  }
+
+  /// Why a blocking socket call failed. Call right after it, for `errno`.
+  static func socketFailed(_ action: String) -> LinkError {
+    let isClosed = errno == ECONNRESET || errno == EPIPE
+    return LinkError("\(action): \(String(cString: strerror(errno)))", kind: isClosed ? .closed : .generic)
   }
 }
 

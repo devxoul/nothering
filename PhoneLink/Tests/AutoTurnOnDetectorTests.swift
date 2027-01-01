@@ -3,7 +3,7 @@ import Testing
 
 @Suite struct AutoTurnOnDetectorTests {
   @Test func turnsOnAtTheFirstAnswerOnly() {
-    var detector = AutoTurnOnDetector()
+    var detector = AutoTurnOnDetector(turnOffDelay: 1)
     detector.setEnabled(true, now: 0)
     #expect(detector.refreshed(isReachable: false, startedAt: 0, now: 0) == nil)
     #expect(detector.refreshed(isReachable: true, startedAt: 10, now: 10) == .turnOn)
@@ -36,7 +36,7 @@ import Testing
   }
 
   @Test func staysOnWhenEnabledWhileTheProxyIsDown() {
-    var detector = AutoTurnOnDetector()
+    var detector = AutoTurnOnDetector(turnOffDelay: 1)
     #expect(detector.refreshed(isReachable: true, startedAt: 0, now: 0) == nil)
     #expect(detector.refreshed(isReachable: false, startedAt: 10, now: 11) == nil)
     detector.setEnabled(true, now: 15)
@@ -55,7 +55,7 @@ import Testing
   }
 
   @Test func ignoresAMissThatBeganBeforeEnabling() {
-    var detector = AutoTurnOnDetector()
+    var detector = AutoTurnOnDetector(turnOffDelay: 1)
     _ = detector.refreshed(isReachable: true, startedAt: 0, now: 0)
     detector.setEnabled(true, now: 10.5)
     #expect(detector.refreshed(isReachable: false, startedAt: 10, now: 11) == nil)
@@ -86,8 +86,30 @@ import Testing
     #expect(finish(&detector, isReachable: false, startedAt: 15, now: 16) == .turnOff)
   }
 
-  @Test func acceptsRefreshesThatBeganTogether() {
+  @Test func staysOnWhileTheProxyAnswersNowAndThen() {
     var detector = AutoTurnOnDetector()
+    detector.setEnabled(true, now: 0)
+    #expect(detector.refreshed(isReachable: true, startedAt: 0, now: 0) == .turnOn)
+    for tick in 1...100 {
+      let time = Double(tick * 4)
+      // Answers once every 40 seconds.
+      let action = detector.refreshed(isReachable: tick.isMultiple(of: 10), startedAt: time, now: time)
+      #expect(action != .turnOff)
+      #expect(action != .turnOn)
+    }
+  }
+
+  @Test func turnsOffAfterAMinuteWithoutAnAnswer() {
+    var detector = AutoTurnOnDetector()
+    detector.setEnabled(true, now: 0)
+    _ = detector.refreshed(isReachable: true, startedAt: 0, now: 0)
+    #expect(detector.refreshed(isReachable: false, startedAt: 4, now: 4) == .checkAgain)
+    #expect(detector.refreshed(isReachable: false, startedAt: 63, now: 63) == .checkAgain)
+    #expect(detector.refreshed(isReachable: false, startedAt: 64, now: 64) == .turnOff)
+  }
+
+  @Test func acceptsRefreshesThatBeganTogether() {
+    var detector = AutoTurnOnDetector(turnOffDelay: 1)
     let first = detector.accept(startedAt: 10)
     let second = detector.accept(startedAt: 10)
     #expect(first)
@@ -106,7 +128,7 @@ import Testing
   }
 
   private func reachableDetector() -> AutoTurnOnDetector {
-    var detector = AutoTurnOnDetector()
+    var detector = AutoTurnOnDetector(turnOffDelay: 1)
     detector.setEnabled(true, now: 0)
     _ = detector.refreshed(isReachable: true, startedAt: 0, now: 0)
     return detector

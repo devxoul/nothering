@@ -74,8 +74,10 @@ public enum USBMux {
     return fd
   }
 
-  /// Sends one plist message (16-byte little-endian header, type 8 = plist) and reads the reply.
+  /// Sends one plist message (16-byte little-endian header, type 8 = plist) and reads the reply. Fails if usbmuxd
+  /// goes quiet, and leaves the socket without a read timeout for what follows.
   private static func exchange(_ fd: Int32, _ message: [String: Any]) throws -> [String: Any] {
+    TCP.setReceiveTimeout(fd, seconds: 3)
     var message = message
     message["ProgName"] = "nothering"
     message["ClientVersionString"] = "nothering"
@@ -89,6 +91,7 @@ public enum USBMux {
     guard let reply = try PropertyListSerialization.propertyList(from: body, format: nil) as? [String: Any] else {
       throw LinkError("unexpected usbmuxd reply")
     }
+    TCP.setReceiveTimeout(fd, seconds: 0)
     return reply
   }
 
@@ -106,7 +109,7 @@ public enum USBMux {
     var offset = 0
     while offset < count {
       let received = data.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress! + offset, count - offset) }
-      guard received > 0 else { throw LinkError("usbmuxd closed the connection") }
+      guard received > 0 else { throw LinkError.readFailed(from: "usbmuxd", result: received) }
       offset += received
     }
     return data

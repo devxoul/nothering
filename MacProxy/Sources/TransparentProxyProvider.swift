@@ -3,6 +3,7 @@ import Network
 import NetworkExtension
 import os
 import PhoneLink
+import ProxyCore
 
 /// Receives app TCP and UDP flows from macOS and relays each one to the iPhone's SOCKS5 proxy.
 final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPFlowHandling {
@@ -19,6 +20,10 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
   ]
 
   private let reachability = PhoneReachability(forwarderPort: forwarderPort)
+  /// Sets up relays. The phone can take 15 seconds to give up on a destination.
+  private let workers = BlockingWorkers(maximumThreads: 128, maximumWait: 15)
+  /// Longer than the phone takes to give up, so its own answer comes first.
+  private static let handshakeTimeout: TimeInterval = 20
   private let relaysLock = NSLock()
   private var sessionRelays = LiveRelays()
   private var relays: LiveRelays { relaysLock.withLock { sessionRelays } }
@@ -63,7 +68,7 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
 
   override func handleNewFlow(_ flow: NEAppProxyFlow) -> Bool {
     // Returning false lets macOS connect the flow directly, so the Mac keeps working without the phone.
-    guard reachability.isReachable else { return false }
+    guard reachability.isReachable, !UpstreamHealth.phone.shouldBypass else { return false }
     // Other network extensions (VPNs) manage their own connectivity and are left alone. Tailscale's
     // TCP (control plane and DERP relays) is the exception: when the carrier blocks its direct
     // WireGuard UDP, DERP over the phone is what keeps the tailnet, and MagicDNS, working.
@@ -92,7 +97,15 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
     let port = endpointPort.rawValue
 
     startRelay(for: flow, label: "relay to \(host):\(port)") { [logger] fd in
-      try SOCKS5.connect(fd, host: host, port: port)
+      do {
+        try SOCKS5.connect(fd, host: host, port: port)
+      } catch {
+        if UpstreamHealth.phone.failed(host: host, replyCode: (error as? LinkError)?.replyCode) {
+          logger.error("iPhone fails most connections; sending new ones direct for a while")
+        }
+        throw error
+      }
+      UpstreamHealth.phone.connected()
       logger.info("relaying \(host, privacy: .public):\(port) via iPhone")
     } makeRelay: { socket, onClose in
       FlowRelay(flow: flow, socket: socket, onClose: onClose)
@@ -128,25 +141,28 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
     makeRelay: @escaping (RelaySocket, _ onClose: @escaping () -> Void) -> SessionRelay
   ) {
     let relays = relays
-    DispatchQueue.global().async { [logger] in
-      let id = UUID()
-      let fail = { (error: Error) in
-        relays.remove(id)
-        logger.error("\(label, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
-        flow.closeReadWithError(error)
-        flow.closeWriteWithError(error)
-      }
+    let id = UUID()
+    let fail = { [logger] (error: Error) in
+      relays.remove(id)
+      logger.error("\(label, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+      flow.closeReadWithError(error)
+      flow.closeWriteWithError(error)
+    }
+    workers.run { [reachability] in
       let socket: RelaySocket
       do {
         socket = RelaySocket(fd: try TCP.connect(host: "127.0.0.1", port: Self.forwarderPort))
       } catch {
+        reachability.linkDidClose()
         return fail(error)
       }
       do {
         guard relays.insert(id, close: socket.close) else { throw LinkError("proxy stopped") }
-        try handshake(socket.fd)
+        try SOCKS5.handshake(socket.fd, timeout: Self.handshakeTimeout, handshake)
       } catch {
         socket.discard()
+        // The forwarder closes the connection when it can't reach the phone.
+        if (error as? LinkError)?.kind == .closed { reachability.linkDidClose() }
         return fail(error)
       }
       socket.readerDidExit()
@@ -162,6 +178,8 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
         }
         relay.start()
       }
+    } expired: {
+      fail(LinkError("waited too long for the iPhone", kind: .timedOut))
     }
   }
 

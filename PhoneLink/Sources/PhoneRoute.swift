@@ -103,14 +103,24 @@ public final class PhoneRoute: @unchecked Sendable {
     }
   }
 
+  /// The hotspot gateway where the phone's proxy answers, or the preferred one if neither does.
+  public static func hotspotGateway() -> String? {
+    checkHotspot()?.gateway
+  }
+
   private static func checkHotspot() -> HotspotProbe? {
-    guard let gateway = try? Hotspot.gatewayAddress() else { return nil }
-    var proxyAnswers = false
-    if let fd = try? TCP.connect(host: gateway, port: Self.phonePort, timeout: 1) {
+    checkHotspot(gateways: Hotspot.gatewayAddresses()) { gateway in
+      guard let fd = try? TCP.connect(host: gateway, port: Self.phonePort, timeout: 1) else { return false }
       close(fd)
-      proxyAnswers = true
+      return true
     }
-    return (proxyAnswers, Hotspot.isIPhoneHotspot(), gateway)
+  }
+
+  /// Picks the first gateway whose proxy answers.
+  static func checkHotspot(gateways: [String], proxyAnswers: (String) -> Bool) -> HotspotProbe? {
+    guard let first = gateways.first else { return nil }
+    let answering = gateways.first(where: proxyAnswers)
+    return (answering != nil, Hotspot.isIPhoneHotspot(gateways), answering ?? first)
   }
 
   public func connect() throws -> Int32 {

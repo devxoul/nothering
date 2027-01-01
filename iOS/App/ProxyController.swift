@@ -31,7 +31,7 @@ final class ProxyController {
   }
 
   static let sampleWindow = 60
-  /// The Mac keeps connections open only while traffic flows and probes the phone every 10 seconds,
+  /// The Mac keeps connections open only while traffic flows and probes the phone every 4 seconds,
   /// so a link stays connected for a while after its last connection.
   private static let linkTimeout: Duration = .seconds(15)
 
@@ -209,7 +209,7 @@ final class ProxyController {
   }
 
   /// Counts only connections opened since the last refresh, not open ones: a Mac that vanished without
-  /// a FIN leaves its event stream open forever, while a live Mac opens a probe every 10 seconds.
+  /// a FIN leaves its event stream open forever, while a live Mac opens a probe every 4 seconds.
   private func refreshMacLinks(previous: ProxyServer.Stats, now: ContinuousClock.Instant) {
     if stats.totalUSBConnections > previous.totalUSBConnections {
       linkSeenAt[.usb] = now

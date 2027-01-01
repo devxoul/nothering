@@ -18,30 +18,79 @@ public enum DNS {
     return nil
   }
 
+  private struct Record {
+    let isAnswer: Bool
+    let type: Int
+    let timeToLive: UInt32
+    /// Where the TTL is in the message.
+    let timeToLiveIndex: Int
+    let data: Data
+  }
+
   /// The IPv4 and IPv6 addresses (A and AAAA records) in a DNS response's answer section.
   public static func answerAddresses(_ message: Data) -> [Data] {
+    records([UInt8](message)).records
+      .filter { $0.isAnswer && (($0.type == 1 && $0.data.count == 4) || ($0.type == 28 && $0.data.count == 16)) }
+      .map(\.data)
+  }
+
+  /// How long a complete, successful response may be reused: the shortest TTL in its answer section.
+  /// Nil for errors, truncated responses and responses without answers.
+  static func timeToLive(_ message: Data) -> TimeInterval? {
     let bytes = [UInt8](message)
-    guard bytes.count >= 12 else { return [] }
-    let questions = Int(bytes[4]) << 8 | Int(bytes[5])
-    let answers = Int(bytes[6]) << 8 | Int(bytes[7])
+    guard bytes.count >= 12, bytes[2] & 0x02 == 0, bytes[3] & 0x0F == 0 else { return nil }
+    return records(bytes).records.filter(\.isAnswer).map { TimeInterval($0.timeToLive) }.min()
+  }
+
+  /// A response with its TTLs lowered by the `seconds` it spent in a cache.
+  static func aged(_ message: Data, by seconds: UInt32) -> Data {
+    var bytes = [UInt8](message)
+    // The TTL field of an OPT record (41) holds flags instead.
+    for record in records(bytes).records where record.type != 41 {
+      let timeToLive = record.timeToLive - min(seconds, record.timeToLive)
+      for offset in 0..<4 {
+        bytes[record.timeToLiveIndex + offset] = UInt8(truncatingIfNeeded: timeToLive >> (24 - 8 * offset))
+      }
+    }
+    return Data(bytes)
+  }
+
+  /// Whether `message` is a well-formed response to `query`'s question. IDs aren't compared.
+  static func isResponse(_ message: Data, to query: Data) -> Bool {
+    let bytes = [UInt8](message), queryBytes = [UInt8](query)
+    guard bytes.count >= 12, queryBytes.count >= 12, bytes[2] & 0x80 != 0, records(bytes).isComplete,
+          bytes[4..<6] == queryBytes[4..<6], let name = queryName(message), name == queryName(query),
+          let end = skipName(bytes, from: 12), let queryEnd = skipName(queryBytes, from: 12),
+          end + 4 <= bytes.count, queryEnd + 4 <= queryBytes.count
+    else { return false }
+    return bytes[end..<end + 4].elementsEqual(queryBytes[queryEnd..<queryEnd + 4]) // type and class
+  }
+
+  /// The records of a message's answer, authority and additional sections, up to where it's cut or malformed.
+  private static func records(_ bytes: [UInt8]) -> (records: [Record], isComplete: Bool) {
+    guard bytes.count >= 12 else { return ([], false) }
+    let counts = stride(from: 4, to: 12, by: 2).map { Int(bytes[$0]) << 8 | Int(bytes[$0 + 1]) }
     var index = 12
-    for _ in 0..<questions {
-      guard let end = skipName(bytes, from: index), end + 4 <= bytes.count else { return [] }
+    for _ in 0..<counts[0] {
+      guard let end = skipName(bytes, from: index), end + 4 <= bytes.count else { return ([], false) }
       index = end + 4
     }
-    var addresses: [Data] = []
-    for _ in 0..<answers {
-      guard let end = skipName(bytes, from: index), end + 10 <= bytes.count else { break }
-      let type = Int(bytes[end]) << 8 | Int(bytes[end + 1])
-      let length = Int(bytes[end + 8]) << 8 | Int(bytes[end + 9])
+    var records: [Record] = []
+    for number in 0..<counts[1...].reduce(0, +) {
+      guard let end = skipName(bytes, from: index), end + 10 <= bytes.count else { return (records, false) }
       let start = end + 10
-      guard start + length <= bytes.count else { break }
-      if (type == 1 && length == 4) || (type == 28 && length == 16) {
-        addresses.append(Data(bytes[start..<start + length]))
-      }
+      let length = Int(bytes[end + 8]) << 8 | Int(bytes[end + 9])
+      guard start + length <= bytes.count else { return (records, false) }
+      records.append(Record(
+        isAnswer: number < counts[1],
+        type: Int(bytes[end]) << 8 | Int(bytes[end + 1]),
+        timeToLive: bytes[(end + 4)..<(end + 8)].reduce(0) { $0 << 8 | UInt32($1) },
+        timeToLiveIndex: end + 4,
+        data: Data(bytes[start..<start + length])
+      ))
       index = start + length
     }
-    return addresses
+    return (records, true)
   }
 
   /// A SERVFAIL response to `query`, so the asker fails right away instead of waiting out its timeout.

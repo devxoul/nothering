@@ -1,18 +1,18 @@
 import Foundation
 
 /// Decides when the Mac should turn capture on or off with the phone's proxy. Losing the proxy takes
-/// two checks in a row, since one slow probe shouldn't send every new connection around the phone.
+/// a minute of checks without an answer, since turning capture off and on again cuts the connection for longer
+/// than a flaky link does: macOS can take 5 to 25 seconds to stop it. Until then the extension sends new flows direct.
 /// Times are seconds on any clock that only moves forward.
 public struct AutoTurnOnDetector: Sendable {
   public enum Action: Sendable {
     case turnOn
     case turnOff
-    /// The proxy didn't answer once; refresh again after `recheckDelay`.
+    /// The proxy didn't answer, but not for long enough to turn off. A later refresh decides.
     case checkAgain
   }
 
-  public static let recheckDelay: TimeInterval = 1
-
+  private let turnOffDelay: TimeInterval
   private var isEnabled = false
   private var isReachable = false
   private var missedAt: TimeInterval?
@@ -21,7 +21,9 @@ public struct AutoTurnOnDetector: Sendable {
   private var changedAt = -TimeInterval.infinity
   private var newestStartedAt = -TimeInterval.infinity
 
-  public init() {}
+  public init(turnOffDelay: TimeInterval = 60) {
+    self.turnOffDelay = turnOffDelay
+  }
 
   /// Follows the user's option. While it's off, refreshes only update what turning it on starts from.
   public mutating func setEnabled(_ isEnabled: Bool, now: TimeInterval) {
@@ -66,7 +68,7 @@ public struct AutoTurnOnDetector: Sendable {
     }
     // Refreshes can overlap, and losing the link closes the event stream, which refreshes at once.
     // Those see the same hiccup as the first miss, so they don't count as the second one.
-    guard startedAt - missedAt >= Self.recheckDelay else { return .checkAgain }
+    guard startedAt - missedAt >= turnOffDelay else { return .checkAgain }
     self.missedAt = nil
     self.isReachable = false
     return .turnOff

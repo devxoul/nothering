@@ -9,6 +9,14 @@ public enum SOCKS5 {
   /// Nothering's event-stream command, `ProxyEvent.command` on the server side.
   private static let eventCommand: UInt8 = 0x84
 
+  /// Runs `handshake` on `fd` without letting it wait longer than `timeout` for any reply, then lets later
+  /// reads wait forever again.
+  public static func handshake(_ fd: Int32, timeout: TimeInterval, _ handshake: (Int32) throws -> Void) throws {
+    TCP.setReceiveTimeout(fd, seconds: timeout)
+    try handshake(fd)
+    TCP.setReceiveTimeout(fd, seconds: 0)
+  }
+
   /// Asks the proxy on the other end of `fd` to connect to `host:port`. `host` is sent as a
   /// domain name so the phone resolves it; IP literals work the same way.
   public static func connect(_ fd: Int32, host: String, port: UInt16) throws {
@@ -56,7 +64,9 @@ public enum SOCKS5 {
   private static func request(_ fd: Int32, command: UInt8, address: [UInt8]) throws {
     try writeAll(fd, [0x05, command, 0x00] + address)
     let reply = try readExactly(fd, 4)
-    guard reply[1] == 0x00 else { throw LinkError("SOCKS5 command \(command) failed (code \(reply[1]))") }
+    guard reply[1] == 0x00 else {
+      throw LinkError("SOCKS5 command \(command) failed (code \(reply[1]))", replyCode: reply[1])
+    }
     switch reply[3] {
     case 0x01: _ = try readExactly(fd, 6)
     case 0x04: _ = try readExactly(fd, 18)
@@ -75,7 +85,7 @@ public enum SOCKS5 {
     var offset = 0
     while offset < bytes.count {
       let written = bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress! + offset, bytes.count - offset) }
-      guard written > 0 else { throw LinkError("SOCKS5 write: \(String(cString: strerror(errno)))") }
+      guard written > 0 else { throw LinkError.socketFailed("SOCKS5 write") }
       offset += written
     }
   }

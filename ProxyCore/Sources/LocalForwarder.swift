@@ -18,7 +18,8 @@ public final class LocalForwarder {
   private let queue = DispatchQueue(label: "app.nothering.forwarder")
   private let logger = Logger(subsystem: "app.nothering", category: "forwarder")
   private var listener: SocketListener?
-  private var relays: [ObjectIdentifier: Relay] = [:]
+  private let workers = BlockingWorkers(maximumThreads: 64, maximumWait: 5)
+  private var relays: [ObjectIdentifier: (relay: Relay, localAddress: String?)] = [:]
   private var stats = Stats()
 
   /// `connectUpstream` runs off the forwarder queue and returns a connected socket.
@@ -44,8 +45,24 @@ public final class LocalForwarder {
     queue.sync {
       listener?.cancel()
       listener = nil
-      relays.values.forEach { $0.close() }
+      relays.values.forEach { $0.relay.close() }
       relays.removeAll()
+    }
+  }
+
+  /// Closes relays whose upstream socket is bound to an address this Mac no longer has, e.g. after leaving
+  /// the hotspot. Such a socket gets no FIN, so its app would hang on a dead connection. USB relays use
+  /// usbmuxd's Unix socket and have no address. Returns how many were closed.
+  @discardableResult
+  public func closeOrphanedRelays(currentAddresses: () -> Set<String>? = LocalAddress.current) -> Int {
+    guard let addresses = currentAddresses() else { return 0 }
+    return queue.sync {
+      let orphans = relays.values.filter { entry in
+        entry.localAddress.map { !addresses.contains($0) } ?? false
+      }
+      orphans.forEach { $0.relay.close() }
+      if !orphans.isEmpty { logger.notice("closed \(orphans.count) connections left on a previous network") }
+      return orphans.count
     }
   }
 
@@ -54,7 +71,7 @@ public final class LocalForwarder {
   }
 
   private func forward(_ client: Int32) {
-    DispatchQueue.global().async { [self] in
+    workers.run { [self] in
       let upstream: Int32
       do {
         upstream = try connectUpstream()
@@ -63,6 +80,7 @@ public final class LocalForwarder {
         Darwin.close(client)
         return
       }
+      let localAddress = LocalAddress.of(socket: upstream)
       queue.async { [self] in
         let relay = Relay(SocketStream(fd: client, queue: queue), SocketStream(fd: upstream, queue: queue)) { [weak self] count, isUp in
           if isUp {
@@ -72,13 +90,15 @@ public final class LocalForwarder {
           }
         }
         let id = ObjectIdentifier(relay)
-        relays[id] = relay
+        relays[id] = (relay, localAddress)
         stats.activeConnections += 1
         relay.start { [weak self] in
           guard let self, relays.removeValue(forKey: id) != nil else { return }
           stats.activeConnections -= 1
         }
       }
+    } expired: {
+      Darwin.close(client)
     }
   }
 }

@@ -34,7 +34,7 @@ flowchart LR
 |---|---|
 | **iPhone app** | SOCKS5 server (CONNECT + framed UDP) on port `11080`. Accepts clients only from loopback and hotspot (`bridge*`) interfaces, and pins outbound connections to cellular. Plays silent audio to stay alive in the background. |
 | **Mac menu bar app** | Owns the link to the phone — prefers USB, falls back to the hotspot gateway — and serves it on `127.0.0.1:11080`. Installs and toggles the extension. |
-| **Mac proxy extension** | `NETransparentProxyProvider` + `NEDNSProxyProvider`. Relays outbound flows via SOCKS5; resolves public DNS over TCP through the phone. |
+| **Mac proxy extension** | `NETransparentProxyProvider` + `NEDNSProxyProvider`. Relays outbound flows via SOCKS5; resolves public DNS through the phone, over HTTPS with TCP as the fallback. |
 | **`nothering` CLI** | Minimal alternative to the menu bar app: a local SOCKS5 forwarder, optionally set as the system SOCKS proxy. |
 
 ### What goes direct
@@ -42,6 +42,7 @@ flowchart LR
 Nothering fails open — your Mac keeps working when the phone isn't around.
 
 - 🔌 **Phone unreachable** → flows and DNS go direct.
+- 📵 **Phone can't connect** → when the iPhone fails most connections, new ones go direct for 30 seconds. DNS still tries the phone first.
 - 🏠 **Local networks** (RFC 1918, link-local, CGNAT, ULA, multicast) are never captured.
 - 🛡️ **Other VPNs / network extensions** are left alone — except Tailscale's TCP (control plane + DERP), so your tailnet keeps working when the network blocks WireGuard UDP. Tailnet DNS names resolve normally.
 

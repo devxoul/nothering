@@ -2,6 +2,12 @@ import Darwin
 import Foundation
 
 public enum TCP {
+  /// Makes a blocking read on `fd` fail after `seconds` without data. Zero lets it wait forever.
+  public static func setReceiveTimeout(_ fd: Int32, seconds: TimeInterval) {
+    var timeout = timeval(tv_sec: Int(seconds), tv_usec: Int32(seconds.truncatingRemainder(dividingBy: 1) * 1_000_000))
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+  }
+
   public static func connect(host: String, port: UInt16, timeout: TimeInterval = 5) throws -> Int32 {
     var hints = addrinfo()
     hints.ai_socktype = SOCK_STREAM

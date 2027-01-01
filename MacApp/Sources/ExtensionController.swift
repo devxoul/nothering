@@ -204,7 +204,14 @@ final class ExtensionController: NSObject {
         // Waiting for the saved configuration keeps an early turn-on from saving a duplicate one.
         await self.loading?.value
         if isAutomatic, self.isRunning { return nil }
-        return try await self.configuredManager()
+        let manager = try await self.configuredManager()
+        // macOS ignores a start while the previous session is still stopping. Waiting here instead of in `start`
+        // lets a newer turn-off still replace this request.
+        let deadline = ContinuousClock.now + .seconds(30)
+        while manager.connection.status == .disconnecting, ContinuousClock.now < deadline {
+          try await Task.sleep(for: .milliseconds(250))
+        }
+        return manager
       } start: { manager in
         try manager.connection.startVPNTunnel()
         try await self.setDNSProxyEnabled(true)

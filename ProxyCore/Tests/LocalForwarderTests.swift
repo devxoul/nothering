@@ -25,6 +25,27 @@ import Testing
     client.cancel()
   }
 
+  @Test func closesOnlyRelaysWhoseLocalAddressIsGone() async throws {
+    let (echo, echoPort) = try await startEchoServer()
+    defer { echo.cancel() }
+    let forwarder = LocalForwarder(port: 0) { try connectTCP(port: echoPort.rawValue) }
+    let port = try forwarder.start()
+    defer { forwarder.stop() }
+    let client = NWConnection(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+    defer { client.cancel() }
+    try await client.startAndWaitReady()
+    try await client.sendAsync(Data("hi".utf8))
+    _ = try await client.receiveExactly(2)
+
+    #expect(forwarder.closeOrphanedRelays() == 0)
+    #expect(forwarder.closeOrphanedRelays(currentAddresses: { nil }) == 0)
+    #expect(forwarder.currentStats().activeConnections == 1)
+    #expect(forwarder.closeOrphanedRelays(currentAddresses: { ["192.168.0.2"] }) == 1)
+    #expect(forwarder.currentStats().activeConnections == 0)
+    let rest = try? await client.receiveExactly(1)
+    #expect(rest == nil || rest?.isEmpty == true)
+  }
+
   @Test func closesClientWhenUpstreamFails() async throws {
     struct Unreachable: Error {}
     let forwarder = LocalForwarder(port: 0) { throw Unreachable() }
